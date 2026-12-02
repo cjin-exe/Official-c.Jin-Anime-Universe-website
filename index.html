@@ -64,4 +64,152 @@ function closeModal(){$("modal").classList.remove("open")}
 function setLanguage(l){lang=l;document.documentElement.lang=l;document.querySelectorAll("[data-i]").forEach(el=>{const key=el.dataset.i;if(translations[l][key])el.innerHTML=translations[l][key]});document.querySelectorAll("[data-placeholder]").forEach(el=>el.placeholder=t(el.dataset.placeholder));renderAnime()}
 $("language").addEventListener("change",e=>setLanguage(e.target.value));$("search").addEventListener("input",renderAnime);document.querySelectorAll("#filters .filter").forEach(b=>b.addEventListener("click",()=>setGenre(b.dataset.filter)));setLanguage("en");
 </script>
+
+<style>
+.api-status{font-size:12px;color:#aaa6c1;margin:8px 0 16px}
+.api-status strong{color:#5be6f5}
+.live-poster{height:185px;position:relative;overflow:hidden;background:#17172b}
+.live-poster img{width:100%;height:100%;object-fit:cover;display:block}
+.live-poster:after{content:"";position:absolute;inset:35% 0 0;background:linear-gradient(transparent,#090914cc)}
+.live-poster .tag,.live-poster .heart{z-index:3}
+.live-poster .poster-title{position:absolute;z-index:2;left:13px;right:13px;bottom:12px;font-size:17px;font-weight:850;line-height:1.15;text-shadow:0 2px 12px #000}
+@media(max-width:600px){.live-poster{height:155px}}
+</style>
+<script>
+/* c.Jin V2: live anime discovery powered by Tenrai API.
+   Tenrai is an unofficial public catalogue API; c.Jin does not host or stream media. */
+const CJIN_API = "https://api.tenrai.org/v1";
+let cjinLiveAnime = [];
+let cjinUsingLiveData = false;
+let cjinSearchTimer = null;
+
+function cjinEscape(value){
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[ch]));
+}
+function cjinTitle(item){
+  return item.title_english || item.title || item.title_japanese || "Untitled anime";
+}
+function cjinImage(item){
+  return item.images?.webp?.large_image_url ||
+         item.images?.jpg?.large_image_url ||
+         item.images?.webp?.image_url ||
+         item.images?.jpg?.image_url || "";
+}
+function cjinDescription(item){
+  return item.synopsis || "No synopsis is available for this title yet.";
+}
+function cjinGenreNames(item){
+  return (item.genres || []).map(g => g.name).filter(Boolean);
+}
+function cjinMatchesGenre(item){
+  if(active === "All") return true;
+  const names = cjinGenreNames(item).map(x => x.toLowerCase());
+  const wanted = active.toLowerCase();
+  if(wanted === "action") return names.includes("action");
+  if(wanted === "fantasy") return names.includes("fantasy");
+  if(wanted === "adventure") return names.includes("adventure");
+  if(wanted === "drama") return names.includes("drama");
+  return true;
+}
+async function cjinLoadAnime(query=""){
+  const status = document.getElementById("cjinApiStatus");
+  if(status) status.textContent = query ? "Searching the live anime catalogue…" : "Loading popular anime…";
+  const params = new URLSearchParams({limit:"16", "sfw-strict":""});
+  if(query.trim()) params.set("q", query.trim());
+  else { params.set("order_by","popularity"); params.set("sort","asc"); }
+  try{
+    const response = await fetch(`${CJIN_API}/anime?${params.toString()}`, {headers:{Accept:"application/json"}});
+    if(!response.ok) throw new Error(`Catalogue returned ${response.status}`);
+    const payload = await response.json();
+    cjinLiveAnime = Array.isArray(payload.data) ? payload.data : [];
+    cjinUsingLiveData = true;
+    cjinRenderAnime();
+    if(status) status.innerHTML = `<strong>Live catalogue connected.</strong> ${cjinLiveAnime.length} results shown.`;
+  }catch(error){
+    cjinUsingLiveData = false;
+    cjinLiveAnime = [];
+    cjinRenderAnime();
+    if(status) status.textContent = "Live catalogue is temporarily unavailable. Showing the built-in sample titles instead.";
+  }
+}
+function cjinRenderAnime(){
+  const grid = document.getElementById("animeGrid");
+  if(!grid) return;
+  if(!cjinUsingLiveData){
+    const q = (document.getElementById("search")?.value || "").toLowerCase();
+    const fallback = anime.filter(a => (active==="All" || a.genre===active) &&
+      (a.name.toLowerCase().includes(q) || a.genre.toLowerCase().includes(q)));
+    grid.innerHTML = fallback.map(a => `<article class="card"><div class="poster" style="--a:${a.a};--b:${a.b}"><span class="tag">${cjinEscape(a.status)}</span><button class="heart ${saved.has(a.name)?"saved":""}" aria-label="Save ${cjinEscape(a.name)}" onclick="toggleSave('${cjinEscape(a.name)}')">${saved.has(a.name)?"♥":"♡"}</button><strong>${cjinEscape(a.name)}</strong></div><div class="body"><h3>${cjinEscape(a.name)}</h3><div class="meta">${cjinEscape(a.genre)} · ${cjinEscape(a.year)}</div><p>${cjinEscape(a[lang==="de"?"de":lang==="ro"?"ro":"desc"])}</p><button class="smallbtn" onclick="showAnime('${cjinEscape(a.name)}')">${cjinEscape(t("details"))}</button></div></article>`).join("") || `<div class="empty">${cjinEscape(t("noResults"))}</div>`;
+    if(typeof renderSaved==="function") renderSaved();
+    return;
+  }
+  const visible = cjinLiveAnime.filter(cjinMatchesGenre);
+  grid.innerHTML = visible.map(item => {
+    const title = cjinTitle(item);
+    const key = String(item.mal_id ?? title);
+    const image = cjinImage(item);
+    const genres = cjinGenreNames(item).slice(0,2).join(" · ") || "Anime";
+    const year = item.year || (item.aired?.from ? String(item.aired.from).slice(0,4) : "—");
+    const score = item.score ? `★ ${item.score}` : "Not rated";
+    const isSaved = saved.has(key);
+    return `<article class="card">
+      <div class="live-poster">${image ? `<img loading="lazy" src="${cjinEscape(image)}" alt="${cjinEscape(title)} poster" onerror="this.style.display='none'">` : ""}
+        <span class="tag">${cjinEscape(item.type || "Anime")}</span>
+        <button class="heart ${isSaved?"saved":""}" aria-label="Save ${cjinEscape(title)}" onclick="cjinToggleLiveSave('${cjinEscape(key)}')">${isSaved?"♥":"♡"}</button>
+        <strong class="poster-title">${cjinEscape(title)}</strong>
+      </div>
+      <div class="body"><h3>${cjinEscape(title)}</h3>
+        <div class="meta">${cjinEscape(genres)} · ${cjinEscape(year)} · ${cjinEscape(score)}</div>
+        <p>${cjinEscape(cjinDescription(item).slice(0,145))}${(item.synopsis||"").length>145?"…":""}</p>
+        <button class="smallbtn" onclick="cjinShowLiveAnime('${cjinEscape(key)}')">${cjinEscape(t("details"))}</button>
+      </div></article>`;
+  }).join("") || `<div class="empty">${cjinEscape(t("noResults"))}</div>`;
+  if(typeof renderSaved==="function") renderSaved();
+}
+function cjinToggleLiveSave(key){
+  saved.has(key) ? saved.delete(key) : saved.add(key);
+  localStorage.setItem("cjinSaved", JSON.stringify([...saved]));
+  cjinRenderAnime();
+}
+function cjinShowLiveAnime(key){
+  const item = cjinLiveAnime.find(x => String(x.mal_id ?? cjinTitle(x)) === key);
+  if(!item) return;
+  document.getElementById("modalTitle").textContent = cjinTitle(item);
+  document.getElementById("modalDesc").textContent = cjinDescription(item);
+  const genres = cjinGenreNames(item).join(", ");
+  document.getElementById("modalMeta").textContent =
+    `${item.type || "Anime"} · ${item.episodes ?? "?"} episodes · ${item.year || "Year unknown"} · ${item.score ? "★ "+item.score : "Not rated"}${genres ? " · "+genres : ""}`;
+  document.getElementById("modal").classList.add("open");
+}
+(function cjinStartLiveCatalogue(){
+  const filters = document.getElementById("filters");
+  if(filters && !document.getElementById("cjinApiStatus")){
+    const line = document.createElement("div");
+    line.id = "cjinApiStatus";
+    line.className = "api-status";
+    filters.insertAdjacentElement("afterend", line);
+  }
+  const search = document.getElementById("search");
+  if(search){
+    search.removeEventListener("input", renderAnime);
+    search.addEventListener("input", () => {
+      clearTimeout(cjinSearchTimer);
+      cjinSearchTimer = setTimeout(() => cjinLoadAnime(search.value), 450);
+    });
+  }
+  if(filters){
+    filters.querySelectorAll(".filter").forEach(button => {
+      button.addEventListener("click", () => {
+        active = button.dataset.filter || "All";
+        filters.querySelectorAll(".filter").forEach(b => b.classList.toggle("active", b===button));
+        cjinRenderAnime();
+      });
+    });
+  }
+  cjinLoadAnime();
+})();
+</script>
+
 </body></html>
